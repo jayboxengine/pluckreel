@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Page } from './Layout'
+import { isNative, nativeError, PluckReel } from './native'
 import './VideoDownloader.css'
 
 // Mirrors ALLOWED_HOSTS in server/utils.py
@@ -54,6 +55,15 @@ function qualityTag(resolution) {
   if (h >= 1080) return 'Full HD'
   if (h >= 720) return 'HD'
   return null
+}
+
+// App: yt-dlp downloads video and audio separately (part 1, part 2) and then merges them.
+function progressText(p) {
+  if (p.merging) return 'Finishing up: combining video and audio…'
+  const pct = `${Math.round(p.percent || 0)}%`
+  const eta = p.eta > 0 ? ` · about ${formatDuration(p.eta)} left` : ''
+  if (!p.part) return 'Starting download…'
+  return `Downloading${p.part > 1 ? ` (part ${p.part})` : ''}: ${pct}${eta}`
 }
 
 async function errorMessage(res) {
@@ -126,13 +136,28 @@ export default function VideoDownloader() {
   const [tab, setTab] = useState('video')
   const [preparing, setPreparing] = useState(null)
   const [dlError, setDlError] = useState('')
+  // App only: { id, percent, part, merging } while downloading, { name, uri, folder } when saved.
+  const [progress, setProgress] = useState(null)
+  const [saved, setSaved] = useState(null)
   const lastRequested = useRef('')
+  const downloadSeq = useRef(0)
   const abortRef = useRef(null)
   const inputRef = useRef(null)
 
   const platform = detectPlatform(url)
   const looksLikeUrl = !!parseUrl(url)
-  const canPaste = typeof navigator !== 'undefined' && !!navigator.clipboard?.readText
+  const canPaste = isNative || (typeof navigator !== 'undefined' && !!navigator.clipboard?.readText)
+
+  // App: progress events from the downloader, and links shared to PluckReel from other apps.
+  useEffect(() => {
+    if (!isNative) return
+    const subs = [
+      PluckReel.addListener('progress', (p) => setProgress((cur) => (cur && cur.id === p.id ? { ...cur, ...p } : cur))),
+      PluckReel.addListener('sharedUrl', ({ url: shared }) => shared && setUrl(shared)),
+    ]
+    PluckReel.getSharedUrl().then(({ url: shared }) => shared && setUrl(shared)).catch(() => {})
+    return () => subs.forEach((s) => s.then((h) => h.remove()))
+  }, [])
 
   const load = async (target) => {
     lastRequested.current = target
@@ -142,22 +167,33 @@ export default function VideoDownloader() {
     setStatus('loading')
     setError('')
     setDlError('')
+    setSaved(null)
     setInfo(null)
     try {
-      const res = await fetch('/api/info', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: target }),
-        signal: ctrl.signal,
-      })
-      if (!res.ok) throw new Error(await errorMessage(res))
-      const data = await res.json()
+      let data
+      if (isNative) {
+        try {
+          data = await PluckReel.getInfo({ url: target })
+        } catch (err) {
+          throw new Error(nativeError(err))
+        }
+        if (ctrl.signal.aborted) return // a newer link was pasted meanwhile
+      } else {
+        const res = await fetch('/api/info', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: target }),
+          signal: ctrl.signal,
+        })
+        if (!res.ok) throw new Error(await errorMessage(res))
+        data = await res.json()
+      }
       setInfo(data)
       setFetchedUrl(target)
       setTab(data.formats.some((f) => f.kind === 'video') ? 'video' : 'audio')
       setStatus('done')
     } catch (err) {
-      if (err.name === 'AbortError') return
+      if (err.name === 'AbortError' || ctrl.signal.aborted) return
       setError(err.message)
       setStatus('error')
     }
@@ -173,6 +209,14 @@ export default function VideoDownloader() {
 
   useEffect(() => () => abortRef.current?.abort(), [])
 
+  // On a phone the result card starts below the fold; bring it into view once it's ready.
+  const resultRef = useRef(null)
+  useEffect(() => {
+    if ((status === 'done' || status === 'error') && window.innerWidth < 720) {
+      resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }
+  }, [status])
+
   const reset = () => {
     abortRef.current?.abort()
     lastRequested.current = ''
@@ -185,7 +229,7 @@ export default function VideoDownloader() {
 
   const pasteFromClipboard = async () => {
     try {
-      const text = await navigator.clipboard.readText()
+      const text = isNative ? (await PluckReel.readClipboard()).text : await navigator.clipboard.readText()
       if (text) setUrl(text.trim())
     } catch {
       inputRef.current?.focus()
@@ -198,6 +242,24 @@ export default function VideoDownloader() {
     if (preparing) return
     setPreparing(f.id)
     setDlError('')
+    setSaved(null)
+    if (isNative) {
+      // The phone downloads and saves the file itself (Downloads/PluckReel), reporting progress.
+      const id = `${f.id}-${++downloadSeq.current}`
+      setProgress({ id, formatId: f.id, percent: 0, part: 0, merging: false })
+      try {
+        const result = await PluckReel.download({
+          id, url: fetchedUrl, option: f.id, title: info.title, ext: f.ext, kind: f.kind,
+        })
+        setSaved(result)
+      } catch (err) {
+        if (err?.code !== 'CANCELLED') setDlError(nativeError(err))
+      } finally {
+        setProgress(null)
+        setPreparing(null)
+      }
+      return
+    }
     try {
       const res = await fetch('/api/download-ticket', {
         method: 'POST',
@@ -281,7 +343,7 @@ export default function VideoDownloader() {
           </ul>
         </section>
 
-        <section className="vd-output" aria-live="polite">
+        <section className="vd-output" aria-live="polite" ref={resultRef} style={{ scrollMarginTop: 16 }}>
           {status === 'loading' && (
             <div className="vd-card vd-skeleton">
               <div className="vd-sk-thumb" />
@@ -351,16 +413,38 @@ export default function VideoDownloader() {
                           {f.fps && f.fps > 30 ? ` · ${f.fps}fps` : ''}
                           {size ? ` · ${size}` : ''}
                         </span>
-                        <button type="button" className={`vd-dl${preparing === f.id ? ' is-preparing' : ''}`}
-                          disabled={!!preparing && preparing !== f.id} onClick={() => startDownload(f)}>
-                          {preparing === f.id ? <><Svg name="check" size={16} /> Starting…</> : <><Svg name="download" size={16} /> Download</>}
-                        </button>
+                        {isNative && progress?.formatId === f.id ? (
+                          <button type="button" className="vd-dl is-preparing"
+                            onClick={() => PluckReel.cancel({ id: progress.id })} aria-label="Cancel download">
+                            <Svg name="x" size={16} /> Cancel
+                          </button>
+                        ) : (
+                          <button type="button" className={`vd-dl${preparing === f.id ? ' is-preparing' : ''}`}
+                            disabled={!!preparing && preparing !== f.id} onClick={() => startDownload(f)}>
+                            {preparing === f.id ? <><Svg name="check" size={16} /> Starting…</> : <><Svg name="download" size={16} /> Download</>}
+                          </button>
+                        )}
+                        {isNative && progress?.formatId === f.id && (
+                          <div className="vd-progress" role="progressbar" aria-valuemin={0} aria-valuemax={100}
+                            aria-valuenow={Math.round(progress.percent || 0)}>
+                            <div className="vd-progress-bar" style={{ width: `${progress.merging ? 100 : progress.percent || 0}%` }} />
+                          </div>
+                        )}
                       </li>
                     )
                   })}
                 </ul>
                 {dlError ? (
                   <p className="vd-note is-error" role="alert">{dlError}</p>
+                ) : isNative && progress ? (
+                  <p className="vd-note">{progressText(progress)}</p>
+                ) : isNative && saved ? (
+                  <p className="vd-note is-success">
+                    Saved to {saved.folder}.{' '}
+                    <button type="button" className="vd-link-btn" onClick={() => PluckReel.openFile({ uri: saved.uri }).catch((e) => setDlError(nativeError(e)))}>
+                      Open
+                    </button>
+                  </p>
                 ) : preparing && (
                   <p className="vd-note">Preparing your file. The download will appear in your browser shortly.</p>
                 )}

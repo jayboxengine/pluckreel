@@ -4,3 +4,5 @@
 *.png binary
 *.sh text eol=lf
 deploy/* text eol=lf
+android/gradlew text eol=lf
+*.jar binary

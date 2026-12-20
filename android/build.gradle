@@ -1,0 +1,36 @@
+// Top-level build file where you can add configuration options common to all sub-projects/modules.
+
+buildscript {
+    
+    repositories {
+        google()
+        mavenCentral()
+    }
+    dependencies {
+        classpath 'com.android.tools.build:gradle:9.4.1'
+        classpath 'com.google.gms:google-services:4.5.0'
+
+        // NOTE: Do not place your application dependencies here; they belong
+        // in the individual module build.gradle files
+    }
+}
+
+apply from: "variables.gradle"
+
+allprojects {
+    repositories {
+        google()
+        mavenCentral()
+    }
+    // The project lives in OneDrive; keep the (large, constantly changing) build output out of it.
+    // Set PLUCKREEL_BUILD_DIR to override, e.g. on a machine without OneDrive.
+    def buildRoot = System.getenv('PLUCKREEL_BUILD_DIR') ?:
+            (System.getenv('LOCALAPPDATA') ? "${System.getenv('LOCALAPPDATA')}/PluckReelBuild" : null)
+    if (buildRoot) {
+        layout.buildDirectory = file("${buildRoot}/${project.name}")
+    }
+}
+
+task clean(type: Delete) {
+    delete rootProject.buildDir
+}

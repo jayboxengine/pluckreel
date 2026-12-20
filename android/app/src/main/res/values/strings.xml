@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">PluckReel</string>
+    <string name="title_activity_main">PluckReel</string>
+    <string name="package_name">com.jayboxengine.pluckreel</string>
+    <string name="custom_url_scheme">com.jayboxengine.pluckreel</string>
+</resources>
