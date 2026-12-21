@@ -30,3 +30,4 @@ server/.env
 server/static/
 server/logs/
 server/blocklist.txt
+dist-site

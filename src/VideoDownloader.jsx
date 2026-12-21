@@ -1,18 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
+import AppDownload from './AppDownload'
 import { Page } from './Layout'
 import { isNative, nativeError, PluckReel } from './native'
+import { PLATFORMS } from './platforms'
 import './VideoDownloader.css'
 
-// Mirrors ALLOWED_HOSTS in server/utils.py
-const PLATFORMS = [
-  { name: 'YouTube', hosts: ['youtube.com', 'youtu.be'], color: '#ff0033' },
-  { name: 'TikTok', hosts: ['tiktok.com'], color: '#00c2c7' },
-  { name: 'Instagram', hosts: ['instagram.com'], color: '#e1306c' },
-  { name: 'Facebook', hosts: ['facebook.com', 'fb.watch'], color: '#1877f2' },
-  { name: 'X', hosts: ['x.com', 'twitter.com'], color: '#7c7c8f' },
-  { name: 'LinkedIn', hosts: ['linkedin.com'], color: '#0a66c2' },
-  { name: 'Vimeo', hosts: ['vimeo.com'], color: '#17a9e0' },
-]
 
 const AUTO_FETCH_DELAY = 350
 
@@ -341,6 +333,9 @@ export default function VideoDownloader() {
               </li>
             ))}
           </ul>
+
+          {/* Website only: offer the Android app (inside the app it would be pointless). */}
+          {!isNative && <AppDownload />}
         </section>
 
         <section className="vd-output" aria-live="polite" ref={resultRef} style={{ scrollMarginTop: 16 }}>
